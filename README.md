@@ -1,47 +1,132 @@
-# 🏎️ End-to-End IoT Telemetry Ingestion & AI Anomaly Detection System
+# 🏎️ IoT Telemetry Ingestion & AI Anomaly Detection
 
-This is a distributed ecosystem designed to simulate, ingest, persist, and analyze high-frequency streaming data from racing vehicle sensors or IoT devices.
-The main goal of this project is to demonstrate an End-to-End (E2E) Architecture where data travels from the physical simulation on the track to an Artificial Intelligence analytical layer that identifies dynamic faults without relying on rigid, hardcoded thresholds.
+End-to-end pipeline that simulates, ingests, stores and analyses high-frequency telemetry from a racing vehicle (or any IoT device).
 
-## 🏗️ System Architecture
+A Python simulator streams sensor readings to a Java REST API, the readings are stored in PostgreSQL, and a machine-learning module flags faulty behaviour without relying on hardcoded thresholds.
 
-The ecosystem is divided into four main layers:
-* **Generation Layer (Data Source):** A dynamic Python simulator that generates physical metrics every 500ms and injects controlled mechanical faults.
-* **Ingestion & Business Layer (REST API):** A robust Java Spring Boot 3 microservice applying modern software design best practices.
-* **Persistence Layer (Data Store):** A PostgreSQL relational database focused on a Time-Series / Event Log pattern.
-* **Analytical Layer (AI Engine):** A Python module using Scikit-Learn for unsupervised Machine Learning auditing and anomaly isolation.
+## 🏗️ Architecture
 
-## 🛠️ Technologies & Patterns Used
+```mermaid
+flowchart LR
+    A["simulador_iot.py<br/>Python simulator"] -- "HTTP POST every 500 ms" --> B["Spring Boot REST API<br/>Java 21"]
+    B -- "JPA / Hibernate" --> C[("PostgreSQL<br/>dados_telemetria")]
+    C -- "SQLAlchemy" --> D["analisador_ia.py<br/>Isolation Forest"]
+```
 
-### Backend (Java)
-* **Spring Boot 3 & Spring Web:** Development of concurrent REST endpoints.
-* **Spring Data JPA & Hibernate ORM:** Automatic object-relational mapping and SQL query abstraction.
-* **Repository Pattern:** Decoupling the data layer while ensuring security against SQL Injection.
-* **Inversion of Control (IoC) & Dependency Injection:** Lifecycle management and modularity via constructor injection (`private final`).
-* **Lombok:** Reduction of boilerplate code via annotations.
+| Layer | Component | What it does |
+|---|---|---|
+| Generation | `simulador_iot.py` | Generates speed, longitudinal/lateral acceleration and temperature every 500 ms, and injects a mechanical fault between t = 40 s and t = 45 s. |
+| Ingestion | `sistema-telemetria/` (Spring Boot) | Receives readings over REST, sets the timestamp when it is missing and persists them. |
+| Persistence | PostgreSQL | Stores each reading as a row in the `dados_telemetria` table (append-only event log). |
+| Analysis | `analisador_ia.py` | Loads the stored readings and uses Isolation Forest to flag anomalous rows. |
 
-### Artificial Intelligence & Simulation (Python)
-* **Scikit-Learn (Isolation Forest):** Unsupervised Machine Learning algorithm focused on the geometric isolation of contextual anomalies.
-* **Pandas:** Manipulation, cleaning, and analysis of structured time-series data.
-* **SQLAlchemy & Psycopg2:** Native connection and optimized data extraction from PostgreSQL.
-* **Requests:** HTTP communication with the Java ecosystem.
+## 🛠️ Tech Stack
 
-## 🧠 The AI Engine: Why Isolation Forest?
+**Backend (Java)**
+- Java 21, Spring Boot 4 (Spring Web MVC)
+- Spring Data JPA + Hibernate: the repository interface generates parameterised SQL, so no queries are built by hand
+- Constructor-based dependency injection
+- Lombok to remove getter/setter boilerplate
 
-In industrial and high-performance systems, fixed thresholds (e.g., `if temperature > 100`) fail because a fault depends heavily on the track context (G-forces, current speed, etc.).
-This system utilizes **Isolation Forest** (Unsupervised Learning) due to the natural scarcity of fault data in real-world scenarios. Instead of learning what a failure looks like, the algorithm learns the structure of normal on-track behavior.
+**Simulation & AI (Python)**
+- scikit-learn (Isolation Forest)
+- pandas
+- SQLAlchemy + psycopg2
+- requests
 
-Since anomalies are rare and distinct from normal data clusters, the model isolates them with very few splits in a randomized decision tree. The algorithm identifies a mechanical failure through sudden drops in expected correlation (e.g., temperature spiking to 200°C while acceleration drops sharply due to violent braking), assigning these data rows an anomaly score of `-1`.
+## 📡 REST API
 
-## 🚀 How to Run the Project
+Base URL: `http://localhost:8080`
 
-### 1. Prerequisites
-* Java 21+ installed.
-* PostgreSQL running with a database named `iot_telemetria_db` created.
-* Python 3.10+ installed.
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/api/telemetria` | Stores a new reading. `timestamp` is optional; the server sets it if missing. |
+| `GET` | `/api/telemetria` | Returns every stored reading. |
 
-### 2. Running the Backend (Java)
-Configure your credentials in the `src/main/resources/application.properties` file and run the main application:
+Example request body:
+
+```json
+{
+  "velocidade": 195.4,
+  "aceleracaoX": 0.8,
+  "aceleracaoY": -1.6,
+  "temperatura": 92.3
+}
+```
+
+Fields: `velocidade` = speed (km/h), `aceleracaoX` = longitudinal G-force, `aceleracaoY` = lateral G-force, `temperatura` = temperature (°C).
+
+## 🧠 Why Isolation Forest?
+
+Fixed thresholds (e.g. `if temperature > 100`) don't work well here, because whether a reading is abnormal depends on the context: speed, braking, cornering forces. Real fault data is also scarce, so a supervised model would have very little to learn from.
+
+Isolation Forest is unsupervised. It learns what normal readings look like and isolates the points that are easy to separate from the rest, because they need very few random splits in a tree. In this project the simulated fault (temperature climbing fast while the car brakes hard and loses speed) breaks the usual relationship between the four features, so those rows stand out.
+
+`IsolationForest.predict()` returns `1` for normal rows and `-1` for anomalies. The `contamination` parameter is set to `0.05`, which tells the model to expect about 5% of the rows to be anomalous.
+
+## 🚀 Getting Started
+
+### Prerequisites
+- Java 21+
+- PostgreSQL running on `localhost:5432` with an empty database called `iot_telemetria_db`
+- Python 3.10+
+
+### 1. Start the backend
+
+Set your PostgreSQL username and password in `sistema-telemetria/src/main/resources/application.properties` (defaults: `postgres` / `admin`), then:
+
 ```bash
-# Hibernate will automatically generate the database tables in PostgreSQL
+cd sistema-telemetria
 ./mvnw spring-boot:run
+```
+
+Hibernate creates the `dados_telemetria` table on the first run (`ddl-auto=update`). The API listens on port 8080.
+
+### 2. Install the Python dependencies
+
+From the repository root:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+```
+
+### 3. Run the simulator
+
+```bash
+python simulador_iot.py
+```
+
+Leave it running for at least a minute so the fault window (40–45 s) is recorded, then stop it with `Ctrl+C`.
+
+### 4. Run the anomaly detection
+
+If your database password is not `admin`, update `DATABASE_URL` in `analisador_ia.py` first.
+
+```bash
+python analisador_ia.py
+```
+
+The script prints how many anomalies it found and the last five flagged readings.
+
+## 📁 Project Structure
+
+```
+.
+├── simulador_iot.py          # IoT data simulator (Python)
+├── analisador_ia.py          # Anomaly detection with Isolation Forest (Python)
+├── requirements.txt          # Python dependencies
+└── sistema-telemetria/       # Spring Boot REST API (Java)
+    └── src/main/java/com/example/sistema_telemetria/
+        ├── SistemaTelemetriaApplication.java
+        ├── TelemetriaController.java
+        ├── TelemetriaRepository.java
+        └── DadosTelemetria.java
+```
+
+## 🔭 Next Steps
+- Unit and integration tests for the API
+- Move the database credentials to environment variables
+- Docker Compose to start PostgreSQL and the API with a single command
+- Run the anomaly detection on each new reading instead of in batch
